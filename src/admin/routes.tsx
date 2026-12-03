@@ -44,7 +44,7 @@ import { verifySession } from "./session";
 import { readForm as readFormLimited } from "../http-body";
 import { allowUser, listAdminUsers, removeUser, roleOf, transferOwner } from "../store/admin-users";
 import { NoticeEditPage, NoticesPage, kindParam, noticeReady, type NoticeReadiness } from "./notices";
-import { checkTemplate, defaultTemplate, slotsFor, type NoticeTemplate } from "../notices/kinds";
+import { checkTemplate, defaultTemplate, noticeAudience, slotsFor, type NoticeTemplate } from "../notices/kinds";
 import { parseMailBody } from "../mail/html";
 import { sampleNotice } from "../notices/send";
 import { countFailed, retryFailedNotices } from "../store/notices";
@@ -231,6 +231,7 @@ export function registerAdmin(app: Hono<Env>) {
         shopSlug={ctx.connection.shop_slug}
         bantoOrigin={c.env.config.bantoOrigin}
         now={c.env.now()}
+        shopId={ctx.connection.shop_id}
         storeRead={ctx.connection.scopes.includes("shop:read")}
         ready={await readiness(c, ctx)}
         errors={errors}
@@ -273,7 +274,10 @@ export function registerAdmin(app: Hono<Env>) {
       return r.ok ? editPage(c, p.ctx, t, [], "notice_test_sent") : editPage(c, p.ctx, t, [r.error], undefined, 400);
     }
     const ready = await readiness(c, p.ctx);
-    if (t.enabled && !noticeReady(ready)) errors.push("送る準備がそろっていません（上の「送る前に」）。そろうまで「手代が送る」にはできません");
+    // 運営者あての知らせはお客様の宛先を読まないので、宛先を読む権限は要らない。そのかわり運営者への知らせの宛先が要る
+    const owner = noticeAudience(kind) === "owner";
+    if (t.enabled && !(owner ? ready.mailTransport && ready.mailFrom : noticeReady(ready))) errors.push("送る準備がそろっていません（上の「送る前に」）。そろうまで「手代が送る」にはできません");
+    if (t.enabled && owner && !(await getSettings(c.env.db, p.ctx.shopId)).operator_email) errors.push("運営者あての知らせは「設定」の「運営者への知らせ」の宛先に送ります。先に入れてください");
     if (op !== "save" || errors.length > 0) return editPage(c, p.ctx, t, op === "save" ? errors : errors.filter((e) => !e.startsWith("送る準備")), undefined, op === "save" && errors.length > 0 ? 400 : 200);
     await saveTemplate(c.env.db, p.ctx.shopId, t, c.env.now());
     return back(c, `/admin/notices/${kind}`, p.ctx.s, "saved");
@@ -289,7 +293,7 @@ export function registerAdmin(app: Hono<Env>) {
     if (!(await takeSlot(c.env.db, `test_send:${ctx.shopId}`, c.env.now(), TEST_SEND_INTERVAL))) {
       return { ok: false, error: `試し送りは ${TEST_SEND_INTERVAL} 秒に 1 通までです。少し待ってから押してください` };
     }
-    const mail = sampleNotice(t, { shopName: ctx.connection.shop_name, shopSlug: ctx.connection.shop_slug, bantoOrigin: cfg.bantoOrigin, settings, now: c.env.now() });
+    const mail = sampleNotice(t, { shopName: ctx.connection.shop_name, shopSlug: ctx.connection.shop_slug, bantoOrigin: cfg.bantoOrigin, settings, now: c.env.now(), shopId: ctx.connection.shop_id });
     try {
       await mailer(cfg.mail, { fetch: c.env.fetch, sockets: c.env.sockets, ehloName: new URL(c.req.url).hostname }).send({
         shop: { slug: ctx.connection.shop_slug, id: ctx.connection.shop_id },

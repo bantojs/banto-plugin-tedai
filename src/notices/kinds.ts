@@ -17,6 +17,10 @@
  *   tryon_cancelled  お申し込みの取り消し    tryon.updated（cancelled）
  * 店舗あての知らせは Banto が送る（店舗のアドレスは外部プラグインに渡らない）。
  *
+ * 運営者への知らせ（owner_order・owner_tryon）: 新しい注文・試着のお申し込みを、設定の「運営者への知らせ」の宛先にメールで送る。
+ *   Banto の「メール通知」の「注文のメールを送らない」「試着のお客様あてを送らない」で止まる運営者への控えの代わり。
+ *   お客様の知らせ（received・tryon_requested）と同じ出来事で、別の行として積む（お客様が「LINE だけ」でも送る）。
+ *
  * お支払いのお願い（payment_reminder）: KOMOJU の未払いの予約に、Banto が 24 時間後に 1 回 checkout.payment_pending を出す（0181。
  * Banto の「お知らせの文面」で「お支払いのお願いを送る」を ON にしたショップだけ）。中身は 0182 の口で読む（src/notices/reminder.ts）。
  *
@@ -25,10 +29,12 @@
  * ご注文の確認ページ（照会のページ）を案内する。
  */
 
-export type NoticeKind = "received" | "paid" | "shipped" | "cancelled" | "tryon_requested" | "tryon_ready" | "tryon_reminder" | "tryon_extended" | "tryon_cancelled" | "payment_reminder";
+export type NoticeKind = "received" | "paid" | "shipped" | "cancelled" | "tryon_requested" | "tryon_ready" | "tryon_reminder" | "tryon_extended" | "tryon_cancelled" | "payment_reminder" | "owner_order" | "owner_tryon";
+/** だれあてか（お客様か、運営者か） */
+export type NoticeAudience = "customer" | "owner";
 export type NoticeGroup = "order" | "tryon" | "payment";
 
-export const NOTICE_KINDS: { kind: NoticeKind; group: NoticeGroup; label: string; when: string }[] = [
+export const NOTICE_KINDS: { kind: NoticeKind; group: NoticeGroup; audience?: "owner"; label: string; when: string }[] = [
   { kind: "received", group: "order", label: "ご注文の受付", when: "お支払いが済んだとき（代金引換などの未入金の注文は、注文を確定したとき）" },
   { kind: "paid", group: "order", label: "入金の確認", when: "代金引換などの未入金の注文に、運営者が入金を記録したとき" },
   { kind: "shipped", group: "order", label: "発送", when: "Banto の管理画面で「発送済み」にしたとき" },
@@ -38,12 +44,17 @@ export const NOTICE_KINDS: { kind: NoticeKind; group: NoticeGroup; label: string
   { kind: "tryon_reminder", group: "tryon", label: "お取り置きの期限の前日", when: "取り置きの期限の前日（Banto の試着の設定で送る時刻を決めたとき）" },
   { kind: "tryon_extended", group: "tryon", label: "お取り置きの延長", when: "お客様が会員ページで取り置きを延長したとき（延長のたびに）" },
   { kind: "tryon_cancelled", group: "tryon", label: "試着のお申し込みの取り消し", when: "お申し込みを取り消したとき" },
+  { kind: "owner_order", group: "order", audience: "owner", label: "新しい注文（運営者あて）", when: "お支払いが済んだとき（代金引換などの未入金の注文は、注文を確定したとき）" },
+  { kind: "owner_tryon", group: "tryon", audience: "owner", label: "試着のお申し込み（運営者あて）", when: "お客様がお店で試着を申し込んだとき" },
   { kind: "payment_reminder", group: "payment", label: "お支払いのお願い（KOMOJU）", when: "コンビニ払い・銀行振込などで、お申し込みから 24 時間たってもお支払いが無いとき（1 回だけ）" },
 ];
 
 export const isNoticeKind = (v: string): v is NoticeKind => NOTICE_KINDS.some((k) => k.kind === v);
 export const noticeLabel = (k: NoticeKind) => NOTICE_KINDS.find((x) => x.kind === k)!.label;
 export const noticeGroup = (k: NoticeKind): NoticeGroup => NOTICE_KINDS.find((x) => x.kind === k)!.group;
+export const noticeAudience = (k: NoticeKind): NoticeAudience => NOTICE_KINDS.find((x) => x.kind === k)!.audience ?? "customer";
+/** 運営者あての知らせだけで使える差し込み（お客様のメールアドレスと、Banto の管理画面の注文・申し込みのページ） */
+export const OWNER_PLACEHOLDERS = ["customer_email", "admin_url"] as const;
 
 /** 差し込み（文字）。name は注文のお名前（無ければ「お客様」） */
 export const NOTICE_PLACEHOLDERS = ["name", "shop", "order_number", "order_total", "order_url", "payment_method", "contact"] as const;
@@ -62,7 +73,7 @@ export const PAYMENT_SLOTS = ["items"] as const;
 
 const PLACEHOLDERS_OF: Record<NoticeGroup, readonly string[]> = { order: NOTICE_PLACEHOLDERS, tryon: TRYON_PLACEHOLDERS, payment: PAYMENT_PLACEHOLDERS };
 const SLOTS_OF: Record<NoticeGroup, readonly string[]> = { order: NOTICE_SLOTS, tryon: TRYON_SLOTS, payment: PAYMENT_SLOTS };
-export const placeholdersFor = (k: NoticeKind): readonly string[] => PLACEHOLDERS_OF[noticeGroup(k)];
+export const placeholdersFor = (k: NoticeKind): readonly string[] => (noticeAudience(k) === "owner" ? [...PLACEHOLDERS_OF[noticeGroup(k)], ...OWNER_PLACEHOLDERS] : PLACEHOLDERS_OF[noticeGroup(k)]);
 export const slotsFor = (k: NoticeKind): readonly string[] => SLOTS_OF[noticeGroup(k)];
 
 /** 必ず入れる差し込み（本文）。試着は Banto の「お知らせの文面」（0154）の決まりにそろえる */
@@ -77,6 +88,8 @@ export const REQUIRED: Record<NoticeKind, string[]> = {
   tryon_extended: ["hold_until", "tryon_items", "store_info"],
   tryon_cancelled: ["tryon_number"],
   payment_reminder: ["payment_link"],
+  owner_order: ["order_details"],
+  owner_tryon: ["tryon_items"],
 };
 
 /** 出来事 → 知らせの種類（送らないものは null） */
@@ -108,6 +121,12 @@ export function kindOf(event: string, data: Record<string, unknown>): NoticeKind
   }
 }
 
+/** 出来事 → 運営者あての知らせの種類（お客様あての受付と同じ出来事。送らないものは null） */
+export function ownerKindOf(event: string, data: Record<string, unknown>): NoticeKind | null {
+  const k = kindOf(event, data);
+  return k === "received" ? "owner_order" : k === "tryon_requested" ? "owner_tryon" : null;
+}
+
 /** 知らせの種類を送るのに Banto から購読しておく出来事 */
 export const EVENTS_FOR: Record<NoticeKind, string[]> = {
   received: ["order.paid", "order.created"],
@@ -120,6 +139,8 @@ export const EVENTS_FOR: Record<NoticeKind, string[]> = {
   tryon_extended: ["tryon.updated"],
   tryon_cancelled: ["tryon.updated"],
   payment_reminder: ["checkout.payment_pending"],
+  owner_order: ["order.paid", "order.created"],
+  owner_tryon: ["tryon.requested"],
 };
 
 export interface NoticeTemplate {
@@ -168,6 +189,14 @@ export const DEFAULT_TEXTS: Record<NoticeKind, { subject: string; body: string }
     subject: "【{{shop}}】お店で試着のお申し込みを取り消しました（受付番号 {{tryon_number}}）",
     body: "{{name}} 様\n\nお店で試着のお申し込み（受付番号 {{tryon_number}}）を取り消しました。\n\nお問い合わせ: {{contact}}\n\n{{shop}}",
   },
+  owner_order: {
+    subject: "【{{shop}}】新しい注文がありました（注文番号 {{order_number}}）",
+    body: "新しい注文がありました。\n\nお名前: {{name}}\nメールアドレス: {{customer_email}}\nお支払い: {{payment_method}}\n\n{{order_details}}\n\n管理画面で見る:\n{{admin_url}}",
+  },
+  owner_tryon: {
+    subject: "【{{shop}}】お店で試着のお申し込みがありました（受付番号 {{tryon_number}}）",
+    body: "お店で試着のお申し込みがありました。\n\nお名前: {{name}}\nメールアドレス: {{customer_email}}\n店舗: {{store_name}}\n{{visit}}\n\n{{tryon_items}}\n\n管理画面で見る:\n{{admin_url}}",
+  },
   payment_reminder: {
     subject: "【{{shop}}】お支払いのお願い（期限 {{pay_until}}）",
     body: "{{name}} 様\n\n{{shop}} でのお申し込みのお支払いが、まだ確認できていません。\nお支払いの期限は {{pay_until}} です。期限を過ぎると、お申し込みは取り消しになります。\n\n{{items}}\n\nお支払いに進む・お申し込みを取りやめる:\n{{payment_link}}\n\n行き違いでお支払いいただいていましたら、ご容赦ください。\n\nお問い合わせ: {{contact}}\n\n{{shop}}",
@@ -185,6 +214,8 @@ export const DEFAULT_HTML: Record<NoticeKind, string> = {
   tryon_reminder: "# お取り置きは{{hold_until}}までです\n{{name}} 様\n\n{{store_name}}でお取り置きしている商品は、**{{hold_until}}まで**です。営業時間をご確認のうえ、お越しください。\n\n{{tryon_items}}\n\n## ご来店いただく店舗\n{{store_info}}\n\nお問い合わせ: {{contact}}",
   tryon_extended: "# お取り置きの期限を延長しました\n{{name}} 様\n\n{{store_name}}でのお取り置きを**{{hold_until}}まで**延長しました。営業時間をご確認のうえ、お越しください。\n\n{{tryon_items}}\n\n## ご来店いただく店舗\n{{store_info}}\n\nお問い合わせ: {{contact}}",
   tryon_cancelled: "# お申し込みを取り消しました\n{{name}} 様\n\nお店で試着のお申し込み（受付番号 {{tryon_number}}）を取り消しました。\n\nお問い合わせ: {{contact}}",
+  owner_order: "# 新しい注文がありました\nお名前: {{name}}\nメールアドレス: {{customer_email}}\nお支払い: {{payment_method}}\n\n{{order_details}}\n\n[[管理画面で見る]]({{admin_url}})",
+  owner_tryon: "# お店で試着のお申し込みがありました\nお名前: {{name}}\nメールアドレス: {{customer_email}}\n店舗: {{store_name}}\n{{visit}}\n\n{{tryon_items}}\n\n[[管理画面で見る]]({{admin_url}})",
   payment_reminder: "# お支払いのお願い\n{{name}} 様\n\nお申し込みのお支払いが、まだ確認できていません。お支払いの期限は **{{pay_until}}** です。期限を過ぎると、お申し込みは取り消しになります。\n\n{{items}}\n\n[[お支払いに進む]]({{payment_link}})\n\nお支払いの方法を変えたいとき・お申し込みを取りやめるときも、上のボタンからお進みください。行き違いでお支払いいただいていましたら、ご容赦ください。\n\nお問い合わせ: {{contact}}",
 };
 

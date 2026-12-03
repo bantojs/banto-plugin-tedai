@@ -15,7 +15,7 @@ import { MailError, MailMaybeSent, mailer, permanentMailError, redactAddresses }
 import { ConnectionRepo, type Connection } from "../store/connections";
 import { dueNotices, finishNotice, listTemplates, type NoticeSendRow } from "../store/notices";
 import { getSettings, type ShopSettings } from "../store/settings";
-import { defaultTemplate, noticeGroup, NOTICE_SLOTS, type NoticeKind, type NoticeTemplate } from "./kinds";
+import { defaultTemplate, noticeAudience, noticeGroup, NOTICE_SLOTS, type NoticeKind, type NoticeTemplate } from "./kinds";
 import { getOrderView, orderSlots, paymentLabel, SAMPLE_ORDER, yen, type OrderView } from "./order";
 import { getReminderView, reminderSlots, reminderValues, SAMPLE_REMINDER, type ReminderView } from "./reminder";
 import { getStoreView, getTryonView, SAMPLE_STORE, SAMPLE_TRYON, todayJst, tryonSlots, tryonValues, type StoreView, type TryonView } from "./tryon";
@@ -52,7 +52,7 @@ function composeWith(t: NoticeTemplate, values: Record<string, string>, slots: S
 const contactOf = (s: ShopSettings) => s.sender_contact || s.reply_to || "";
 
 /** 文面と注文から、件名・文字だけの版・（飾りありなら）HTML を作る */
-export function composeNotice(t: NoticeTemplate, o: OrderView, ctx: { shopName: string; orderUrl: string; settings: ShopSettings }): { subject: string; text: string; html?: string } {
+export function composeNotice(t: NoticeTemplate, o: OrderView, ctx: { shopName: string; orderUrl: string; settings: ShopSettings; extra?: Record<string, string> }): { subject: string; text: string; html?: string } {
   const values: Record<string, string> = {
     name: o.name ?? "お客様",
     shop: ctx.shopName,
@@ -61,6 +61,7 @@ export function composeNotice(t: NoticeTemplate, o: OrderView, ctx: { shopName: 
     order_url: ctx.orderUrl,
     payment_method: paymentLabel(o),
     contact: contactOf(ctx.settings),
+    ...ctx.extra,
   };
   const all = orderSlots(o, ctx.orderUrl);
   return composeWith(t, values, Object.fromEntries(NOTICE_SLOTS.map((n) => [n, all[n] ?? { html: "", text: "" }])), ctx);
@@ -70,8 +71,8 @@ export function composeNotice(t: NoticeTemplate, o: OrderView, ctx: { shopName: 
 export const shopUrl = (bantoOrigin: string, shopSlug: string) => `${bantoOrigin}/${encodeURIComponent(shopSlug)}`;
 
 /** 文面と試着の申し込みから、件名・文字だけの版・（飾りありなら）HTML を作る */
-export function composeTryonNotice(t: NoticeTemplate, r: TryonView, store: StoreView | null, ctx: { shopName: string; shopUrl: string; settings: ShopSettings; today: string }): { subject: string; text: string; html?: string } {
-  const values: Record<string, string> = { name: r.name ?? "お客様", shop: ctx.shopName, contact: contactOf(ctx.settings), shop_url: ctx.shopUrl, ...tryonValues(r) };
+export function composeTryonNotice(t: NoticeTemplate, r: TryonView, store: StoreView | null, ctx: { shopName: string; shopUrl: string; settings: ShopSettings; today: string; extra?: Record<string, string> }): { subject: string; text: string; html?: string } {
+  const values: Record<string, string> = { name: r.name ?? "お客様", shop: ctx.shopName, contact: contactOf(ctx.settings), shop_url: ctx.shopUrl, ...tryonValues(r), ...ctx.extra };
   return composeWith(t, values, tryonSlots(r, store, ctx.today), ctx);
 }
 
@@ -81,13 +82,34 @@ export function composeReminderNotice(t: NoticeTemplate, r: ReminderView, ctx: {
   return composeWith(t, values, reminderSlots(r), ctx);
 }
 
+/** Banto の管理画面の注文のページ・お店で試着の申し込みのページ（運営者あての知らせの {{admin_url}}） */
+export const adminOrderUrl = (bantoOrigin: string, shopId: string, orderId: string) => `${bantoOrigin}/admin/shops/${encodeURIComponent(shopId)}/orders/${encodeURIComponent(orderId)}`;
+export const adminTryonUrl = (bantoOrigin: string, shopId: string, requestId: string) =>
+  `${bantoOrigin}/admin/shops/${encodeURIComponent(shopId)}/modules/store-tryon/requests/${encodeURIComponent(requestId)}`;
+
+/** 運営者あての知らせだけの差し込みの値 */
+const ownerExtra = (email: string | null, adminUrl: string) => ({ customer_email: email ?? "", admin_url: adminUrl });
+
 /** 見本の注文・申し込みで作る（画面の見本と試し送り） */
-export function sampleNotice(t: NoticeTemplate, ctx: { shopName: string; shopSlug: string; bantoOrigin: string; settings: ShopSettings; now: number }): { subject: string; text: string; html?: string } {
+export function sampleNotice(t: NoticeTemplate, ctx: { shopName: string; shopSlug: string; bantoOrigin: string; settings: ShopSettings; now: number; shopId?: string }): { subject: string; text: string; html?: string } {
+  const owner = noticeAudience(t.kind) === "owner";
+  const shopId = ctx.shopId ?? "sample-shop";
   if (noticeGroup(t.kind) === "payment") return composeReminderNotice(t, SAMPLE_REMINDER, ctx);
   if (noticeGroup(t.kind) === "tryon") {
-    return composeTryonNotice(t, SAMPLE_TRYON, SAMPLE_STORE, { shopName: ctx.shopName, shopUrl: shopUrl(ctx.bantoOrigin, ctx.shopSlug), settings: ctx.settings, today: todayJst(ctx.now) });
+    return composeTryonNotice(t, SAMPLE_TRYON, SAMPLE_STORE, {
+      shopName: ctx.shopName,
+      shopUrl: shopUrl(ctx.bantoOrigin, ctx.shopSlug),
+      settings: ctx.settings,
+      today: todayJst(ctx.now),
+      ...(owner ? { extra: ownerExtra("hanako@example.com", adminTryonUrl(ctx.bantoOrigin, shopId, SAMPLE_TRYON.id)) } : {}),
+    });
   }
-  return composeNotice(t, SAMPLE_ORDER, { shopName: ctx.shopName, orderUrl: orderUrl(ctx.bantoOrigin, ctx.shopSlug, SAMPLE_ORDER), settings: ctx.settings });
+  return composeNotice(t, SAMPLE_ORDER, {
+    shopName: ctx.shopName,
+    orderUrl: orderUrl(ctx.bantoOrigin, ctx.shopSlug, SAMPLE_ORDER),
+    settings: ctx.settings,
+    ...(owner ? { extra: ownerExtra("hanako@example.com", adminOrderUrl(ctx.bantoOrigin, shopId, SAMPLE_ORDER.id)) } : {}),
+  });
 }
 
 class Terminal extends Error {
@@ -177,6 +199,12 @@ async function buildReminder(deps: Deps, ctx: ShopCtx, token: string, t: NoticeT
   return { to: r.email, number: null, mail: composeReminderNotice(t, r, { shopName: ctx.conn.shop_name, settings: ctx.settings }) };
 }
 
+/** 運営者あての知らせの宛先（設定の「運営者への知らせ」）。無ければ送らずに失敗 */
+function operatorTo(ctx: ShopCtx): string {
+  if (!ctx.settings.operator_email) throw new Terminal("failed", "no_operator_email");
+  return ctx.settings.operator_email;
+}
+
 async function buildOrder(deps: Deps, ctx: ShopCtx, token: string, t: NoticeTemplate, row: NoticeSendRow): Promise<Built> {
   let o: OrderView | null;
   try {
@@ -186,6 +214,17 @@ async function buildOrder(deps: Deps, ctx: ShopCtx, token: string, t: NoticeTemp
     throw e;
   }
   if (!o) throw new Error("order_unreadable");
+  if (noticeAudience(row.kind) === "owner") {
+    // 運営者あて: 宛先は設定の「運営者への知らせ」。お客様の宛先を読めないつなぎ方でも送る（お名前・アドレスは空）
+    const to = operatorTo(ctx);
+    const mail = composeNotice(t, o, {
+      shopName: ctx.conn.shop_name,
+      orderUrl: orderUrl(deps.config.bantoOrigin, ctx.conn.shop_slug, o),
+      settings: ctx.settings,
+      extra: ownerExtra(o.email, adminOrderUrl(deps.config.bantoOrigin, ctx.conn.shop_id, o.id)),
+    });
+    return { to, number: o.number, mail };
+  }
   // orders:pii が無いつなぎ方（前の版の手代でつないだ）。つなぎ直すまで宛先が分からない
   if (!o.pii) throw new Terminal("failed", "no_pii");
   if (!o.email) throw new Terminal("skipped", "no_email");
@@ -204,6 +243,21 @@ async function buildTryon(deps: Deps, ctx: ShopCtx, token: string, t: NoticeTemp
     throw e;
   }
   if (!r) throw new Error("tryon_unreadable");
+  if (noticeAudience(row.kind) === "owner") {
+    const to = operatorTo(ctx);
+    const store = await getStoreView(deps, token, r.store_id);
+    return {
+      to,
+      number: r.number,
+      mail: composeTryonNotice(t, r, store, {
+        shopName: ctx.conn.shop_name,
+        shopUrl: shopUrl(deps.config.bantoOrigin, ctx.conn.shop_slug),
+        settings: ctx.settings,
+        today: todayJst(deps.now()),
+        extra: ownerExtra(r.email, adminTryonUrl(deps.config.bantoOrigin, ctx.conn.shop_id, r.id)),
+      }),
+    };
+  }
   if (!r.pii) throw new Terminal("failed", "no_pii");
   if (!r.email) throw new Terminal("skipped", "no_email");
   // 積んだ後に状態が変わった（取り置きの前に取り消した など）。古い知らせは送らない
@@ -301,6 +355,7 @@ export const NOTICE_RESULTS: Record<string, string> = {
   order_not_found: "注文が見つからない",
   tryon_not_found: "試着のお申し込みが見つからない",
   tryon_changed: "送る前にお申し込みの状態が変わった",
+  no_operator_email: "運営者への知らせの宛先が無い（「設定」で入れてください）",
   reservation_closed: "送る前にお支払い済み・取りやめ・期限切れになった",
   banto_too_old: "Banto が古い（0182 の入った版に上げてください）",
   no_payment_link: "Banto がお支払いのリンクを組めない（Banto の PUBLIC_BASE_URL かショップのドメインを確かめてください）",

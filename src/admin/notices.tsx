@@ -3,7 +3,7 @@
  * 注文のお知らせ（取引の知らせ、src/notices/）の画面: 一覧・準備の確かめ・文面の編集と見本・送った記録。
  * お店で試着のお知らせ（お客様あて）も同じ画面で扱う（種類の組が違うだけ）。
  */
-import { NOTICE_KINDS, REQUIRED, EVENTS_FOR, noticeGroup, noticeLabel, placeholdersFor, slotsFor, type NoticeGroup, type NoticeKind, type NoticeTemplate } from "../notices/kinds";
+import { NOTICE_KINDS, REQUIRED, EVENTS_FOR, noticeAudience, noticeGroup, noticeLabel, placeholdersFor, slotsFor, type NoticeGroup, type NoticeKind, type NoticeTemplate } from "../notices/kinds";
 import { NOTICE_RESULTS, sampleNotice } from "../notices/send";
 import type { NoticeSendRow } from "../store/notices";
 import type { ShopSettings } from "../store/settings";
@@ -83,7 +83,9 @@ function KindTable(props: { s: string; templates: NoticeTemplate[] }) {
   );
 }
 
-const ofGroup = (ts: NoticeTemplate[], g: NoticeGroup) => ts.filter((t) => noticeGroup(t.kind) === g);
+/** お客様あての種類を組ごとに。運営者あては別の表（ofOwner） */
+const ofGroup = (ts: NoticeTemplate[], g: NoticeGroup) => ts.filter((t) => noticeGroup(t.kind) === g && noticeAudience(t.kind) === "customer");
+const ofOwner = (ts: NoticeTemplate[]) => ts.filter((t) => noticeAudience(t.kind) === "owner");
 
 export function NoticesPage(props: { s: string; templates: NoticeTemplate[]; ready: NoticeReadiness; recent: NoticeSendRow[]; onlyFailed?: boolean; failed: number; msg?: string }) {
   const on = props.templates.filter((t) => t.enabled);
@@ -132,6 +134,14 @@ export function NoticesPage(props: { s: string; templates: NoticeTemplate[]; rea
           </li>
         </ol>
         <p class="hint">LINE のお知らせは今までどおり Banto が送ります（手代が引き受けるのはメールだけです）。</p>
+      </div>
+      <div class="card">
+        <h3>運営者あて</h3>
+        <KindTable s={props.s} templates={ofOwner(props.templates)} />
+        <p class="hint">
+          新しい注文・お店で試着のお申し込みを、<a href={`/admin/settings${q(props.s)}`}>設定</a>の「運営者への知らせ」の宛先にメールで知らせます。Banto の「メール通知」で「注文のメールを送らない」「お店で試着のお客様あてのお知らせを送らない」に印を付けると、Banto からの運営者への控えも止まるので、その代わりに使います（印を付けていないショップで手代も送ると、2 通届きます）。
+          お客様が「LINE だけ」を選んでいても送ります。店舗あての試着の知らせは、今までどおり Banto が送ります。
+        </p>
       </div>
       <div class="card">
         <h3>お支払いのお願い（KOMOJU）</h3>
@@ -226,11 +236,12 @@ const PLACEHOLDER_HELP: Record<NoticeGroup, string> = {
   payment: "お名前・ショップ・お支払い金額・お支払いの期限・支払いの種類・お支払いに進む・取りやめる画面のリンク・問い合わせ先・品目と合計",
 };
 
-export function NoticeEditPage(props: { s: string; template: NoticeTemplate; settings: ShopSettings; shopName: string; shopSlug: string; bantoOrigin: string; now: number; storeRead: boolean; ready: NoticeReadiness; errors: string[]; msg?: string }) {
+export function NoticeEditPage(props: { s: string; shopId?: string; template: NoticeTemplate; settings: ShopSettings; shopName: string; shopSlug: string; bantoOrigin: string; now: number; storeRead: boolean; ready: NoticeReadiness; errors: string[]; msg?: string }) {
   const t = props.template;
   const k = NOTICE_KINDS.find((x) => x.kind === t.kind)!;
   const group = k.group;
-  const sample = sampleNotice(t, { shopName: props.shopName, shopSlug: props.shopSlug, bantoOrigin: props.bantoOrigin, settings: props.settings, now: props.now });
+  const sample = sampleNotice(t, { shopName: props.shopName, shopSlug: props.shopSlug, bantoOrigin: props.bantoOrigin, settings: props.settings, now: props.now, shopId: props.shopId });
+  const owner = noticeAudience(t.kind) === "owner";
   const required = REQUIRED[t.kind];
   const slots = slotsFor(t.kind);
   return (
@@ -266,7 +277,7 @@ export function NoticeEditPage(props: { s: string; template: NoticeTemplate; set
           </textarea>
           <p class="hint">
             差し込み: {[...placeholdersFor(t.kind), ...slots].map((p) => <code style="margin-right:.25rem">{`{{${p}}}`}</code>)}
-            （{PLACEHOLDER_HELP[group]}）。
+            （{PLACEHOLDER_HELP[group]}{owner ? "・お客様のメールアドレス・Banto の管理画面のページ" : ""}）。
             {required.length > 0 ? (
               <>
                 {" "}
