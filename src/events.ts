@@ -10,7 +10,7 @@ import { favoriteRules, onInventoryLow, onProductUpdated } from "./rules/favorit
 import { onCheckoutAbandoned } from "./rules/abandoned";
 import { addFavorite, removeFavorite } from "./store/favorites";
 import { cancelOrder, forgetCustomer, HOOK_TRIGGERED, parseOrder, recordOrder } from "./store/purchases";
-import { kindOf, noticeGroup, type NoticeKind } from "./notices/kinds";
+import { kindOf, noticeAudience, noticeGroup, ownerKindOf, type NoticeKind } from "./notices/kinds";
 import { enabledKinds, enqueueNotice, finishNotice } from "./store/notices";
 
 /**
@@ -25,7 +25,7 @@ export async function isHandled(deps: Deps, shopId: string, event: string): Prom
   // カゴ落ちはルールが無くても受け取った時刻だけ覚える（届いているかを画面に出す）。数は少ない
   if (event === "checkout.abandoned") return true;
   // order.created・order.shipped は取引の知らせ（src/notices/）だけが使う。送る種類が無ければ配信 ID も書かない
-  if (event === "order.created") return (await enabledKinds(deps.db, shopId)).includes("received");
+  if (event === "order.created") return (await enabledKinds(deps.db, shopId)).some((k) => k === "received" || k === "owner_order");
   if (event === "order.shipped") return (await enabledKinds(deps.db, shopId)).includes("shipped");
   // お店で試着の出来事も、試着の知らせを送るときだけ
   if (event === "tryon.requested" || event === "tryon.updated") return (await enabledKinds(deps.db, shopId)).some((k) => noticeGroup(k) === "tryon");
@@ -53,13 +53,26 @@ const isoSeconds = (s: unknown, fallback: number): number => {
   return Number.isFinite(t) ? Math.floor(t / 1000) : fallback;
 };
 
-/** 注文の出来事なら、送ると決めている取引の知らせを列に積む（送るのは受け取りの応答の後と Cron。src/notices/send.ts） */
+/**
+ * 注文などの出来事なら、送ると決めている取引の知らせを列に積む（送るのは受け取りの応答の後と Cron。src/notices/send.ts）。
+ * お客様あての知らせと、運営者あての知らせ（新しい注文・試着のお申し込み）は別の行。積んだ行があれば true
+ */
 export async function enqueueNoticeFor(deps: Deps, shopId: string, envelope: Envelope): Promise<boolean> {
-  const kind = kindOf(envelope.event, envelope.data);
-  if (!kind) return false;
+  const kinds = [kindOf(envelope.event, envelope.data), ownerKindOf(envelope.event, envelope.data)].filter((k): k is NoticeKind => k !== null);
+  if (kinds.length === 0) return false;
+  const enabled = await enabledKinds(deps.db, shopId);
+  let queued = false;
+  for (const kind of kinds) {
+    if (!enabled.includes(kind)) continue;
+    if (await enqueueOne(deps, shopId, envelope, kind)) queued = true;
+  }
+  return queued;
+}
+
+async function enqueueOne(deps: Deps, shopId: string, envelope: Envelope, kind: NoticeKind): Promise<boolean> {
   // お客様が「お知らせを LINE だけで受け取る」を選び、Banto がそれを効かせた知らせ（Banto 0176、hooks の notice_line_only）。
-  // お客様には Banto が LINE で送るので、手代はメールを送らない（記録には「LINE だけ」で残す）
-  const lineOnly = envelope.data["notice_line_only"] === true;
+  // お客様には Banto が LINE で送るので、手代はメールを送らない（記録には「LINE だけ」で残す）。運営者あては送る
+  const lineOnly = envelope.data["notice_line_only"] === true && noticeAudience(kind) === "customer";
   if (noticeGroup(kind) === "tryon") {
     // お店で試着: 申し込みの ID と受付番号（送る直前に番号で読む）。延長は延長のたびに 1 通（回数ごとに別の行）
     const requestId = id(envelope.data["request_id"]);
@@ -67,19 +80,16 @@ export async function enqueueNoticeFor(deps: Deps, shopId: string, envelope: Env
     if (!requestId || typeof number !== "number" || !Number.isInteger(number) || number <= 0) return false;
     const count = envelope.data["extend_count"];
     const key = kind === "tryon_extended" ? `${requestId}-e${typeof count === "number" && Number.isInteger(count) && count > 0 ? count : 1}` : requestId;
-    if (!(await enabledKinds(deps.db, shopId)).includes(kind)) return false;
     return lineOnly ? recordLineOnly(deps, shopId, key, kind, number) : enqueueNotice(deps.db, shopId, key, kind, deps.now(), number);
   }
   if (noticeGroup(kind) === "payment") {
     // お支払いのお願い: 予約の ID（送る直前に 0182 の口で読む）。予約ごとに 1 回
     const reservationId = id(envelope.data["reservation_id"]);
     if (!reservationId) return false;
-    if (!(await enabledKinds(deps.db, shopId)).includes(kind)) return false;
     return lineOnly ? recordLineOnly(deps, shopId, reservationId, kind, null) : enqueueNotice(deps.db, shopId, reservationId, kind, deps.now());
   }
   const orderId = id(envelope.data["order_id"]);
   if (!orderId) return false;
-  if (!(await enabledKinds(deps.db, shopId)).includes(kind)) return false;
   const number = typeof envelope.data["number"] === "number" && Number.isInteger(envelope.data["number"]) ? (envelope.data["number"] as number) : null;
   return lineOnly ? recordLineOnly(deps, shopId, orderId, kind, number) : enqueueNotice(deps.db, shopId, orderId, kind, deps.now());
 }
